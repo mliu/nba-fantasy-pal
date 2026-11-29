@@ -12,7 +12,9 @@ import {
 import { persistMeta } from "../queryPersist";
 import { ESPN_SEASON, WEEKS } from "../types";
 import type { EspnLeagueCredentials, PlayerEntry, PlayerGameLog, RosterScenario, StatLine, TimeWindow } from "../types";
-import { playerPerGameLine, rankAll, sumLines, type CatRanks } from "../utils/categoryRanks";
+import { playerPerGameLine, rankAll, sumLines, swapPlayers, type CatRanks } from "../utils/categoryRanks";
+import { tradeNet } from "../utils/finder";
+import type { FinderCandidate } from "../utils/finder";
 import { createLimiter } from "../utils/limit";
 import { compareScenario, planWeekSwap, scenarioFromRoster, type ScenarioComparison } from "../utils/scenario";
 import { weekLineFromLog } from "../utils/weekStats";
@@ -53,6 +55,11 @@ export interface CategoryRanksData {
     backtest: BacktestWeek[];
     // Players with no usable game log (excluded from totals)
     missingLogIds: string[];
+    includeIR: boolean;
+    // Both-sides effect of taking a player from another team
+    trade: ((before: RosterScenario, after: RosterScenario, c: FinderCandidate, giveId: string | null) => ReturnType<typeof tradeNet>) | null;
+    // Ranks any hypothetical roster (a swap from my ESPN roster) the way the tab ranks the editor's
+    evaluate: ((spec: RosterScenario) => { projection: ScenarioComparison | null; backtest: BacktestWeek[] }) | null;
 }
 
 export function useCategoryRanks(
@@ -60,6 +67,8 @@ export function useCategoryRanks(
     timeWindow: TimeWindow,
     edited: RosterScenario | null,
     headToHead: PlayerEntry[],
+    // Count players on IR as part of every team (the base team, not a scenario change)
+    includeIR = false,
 ): CategoryRanksData {
     const enabled = !!creds;
     const leagueKey = creds?.leagueId ?? "";
@@ -116,10 +125,10 @@ export function useCategoryRanks(
     // Every player whose log we need: all active players on all teams, plus anyone added
     const playerIds = useMemo(() => {
         const ids = new Set<string>();
-        for (const t of league?.teams ?? []) for (const p of t.players) if (!p.isInjuredReserve) ids.add(p.espnId);
+        for (const t of league?.teams ?? []) for (const p of t.players) if (includeIR || !p.isInjuredReserve) ids.add(p.espnId);
         for (const a of [...scenario.adds, ...baseline.adds]) ids.add(a.espnId);
         return [...ids];
-    }, [league, scenario.adds, baseline.adds]);
+    }, [league, scenario.adds, baseline.adds, includeIR]);
 
     const logQs = useQueries({
         queries: playerIds.map((id) => ({
@@ -144,9 +153,10 @@ export function useCategoryRanks(
     const settled = logQs.filter((q) => !q.isLoading).length;
     const missingLogIds = playerIds.filter((id, i) => !logQs[i]?.isLoading && !logs.has(id));
 
-    const result = useMemo(() => {
-        const empty = { projection: null, standings: [] as TeamStanding[], backtest: [] as BacktestWeek[] };
-        if (!league || myTeamId == null) return empty;
+    // Everything that doesn't depend on the roster being edited: league-wide totals, and each completed
+    // week's actual totals. `evaluate` then ranks any hypothetical roster against them.
+    const model = useMemo(() => {
+        if (!league || myTeamId == null) return null;
 
         const perGame = (id: string): StatLine | undefined => {
             const log = logs.get(id);
@@ -156,52 +166,105 @@ export function useCategoryRanks(
         // ── Projection: per-game averages, summed over each team's active players
         const teamLines = new Map<number, StatLine>();
         for (const t of league.teams) {
-            const ls = t.players.filter((p) => !p.isInjuredReserve).flatMap((p) => perGame(p.espnId) ?? []);
+            const ls = t.players.filter((p) => includeIR || !p.isInjuredReserve).flatMap((p) => perGame(p.espnId) ?? []);
             teamLines.set(t.id, sumLines(ls));
         }
-        const swapLines = (spec: RosterScenario) => ({
-            dropLines: spec.dropIds.flatMap((id) => perGame(id) ?? []),
-            addLines: spec.adds.flatMap((a) => perGame(a.espnId) ?? []),
-        });
-        const sc = swapLines(scenario);
-        const projection = compareScenario(teamLines, myTeamId, sc.dropLines, sc.addLines, swapLines(baseline));
-
         const ids = league.teams.map((t) => t.id);
         const ranked = rankAll(ids.map((id) => teamLines.get(id)!));
-        const standings = league.teams.map((t, i) => ({
+        const standings: TeamStanding[] = league.teams.map((t, i) => ({
             id: t.id,
             name: t.name,
             line: teamLines.get(t.id)!,
             ranks: ranked[i],
         }));
 
-        // ── Backtest: actual weekly totals, with the swap applied at the player level
-        const backtest: BacktestWeek[] = [];
-        pastWeeks.forEach((w, i) => {
+        // ── Backtest inputs: actual weekly totals per team, and who was on my team at week's end
+        const weeks = pastWeeks.flatMap((w, i) => {
             const period = Number(w.key.replace(/\D/g, ""));
             const actualByTeam = actuals?.byPeriod[period];
             const roster = rosterQs[i]?.data;
-            if (!actualByTeam || !roster) return;
-            const lines = new Map(Object.entries(actualByTeam).map(([id, l]) => [Number(id), l]));
-
-            const onRoster = new Set(roster.playerIds);
-            const weekLine = (id: string) => weekLineFromLog(logs.get(id)!, w.start, w.end).line;
-            const swapFor = (spec: RosterScenario) => {
-                const swap = planWeekSwap(spec.dropIds, spec.adds.map((a) => a.espnId), onRoster, (id) => logs.has(id));
-                return {
-                    swap,
-                    lines: { dropLines: swap.droppedIds.map(weekLine), addLines: swap.addedIds.map(weekLine) },
-                };
-            };
-            const sw = swapFor(scenario);
-            const base = swapFor(baseline);
-            const swap = { ...sw.swap, missingIds: [...new Set([...sw.swap.missingIds, ...base.swap.missingIds])] };
-            const comparison = compareScenario(lines, myTeamId, sw.lines.dropLines, sw.lines.addLines, base.lines);
-            if (comparison) backtest.push({ period, label: `Wk ${period}`, comparison, ...swap });
+            if (!actualByTeam || !roster) return [];
+            return [{
+                w,
+                period,
+                lines: new Map(Object.entries(actualByTeam).map(([id, l]) => [Number(id), l])),
+                onRoster: new Set(roster.playerIds),
+            }];
         });
 
-        return { projection, standings, backtest };
-    }, [league, myTeamId, logs, timeWindow, scenario, baseline, pastWeeks, actuals, rosterQs.map((q) => q.dataUpdatedAt).join(",")]);
+        // My IR players. With IR included they're already in my team's line, so a roster spec must not
+        // also "add" them; with it off they can't be dropped (they aren't in the line to begin with).
+        const myIR = (myTeam?.players ?? []).filter((p) => p.isInjuredReserve);
+        const myIRIds = new Set(myIR.map((p) => p.espnId));
+        const normalize = (spec: RosterScenario): RosterScenario =>
+            includeIR
+                ? { dropIds: spec.dropIds, adds: spec.adds.filter((a) => !myIRIds.has(a.espnId)) }
+                : { dropIds: spec.dropIds.filter((id) => !myIRIds.has(id)), adds: spec.adds };
+
+        const swapLines = (raw: RosterScenario) => {
+            const spec = normalize(raw);
+            return {
+                dropLines: spec.dropIds.flatMap((id) => perGame(id) ?? []),
+                addLines: spec.adds.flatMap((a) => perGame(a.espnId) ?? []),
+            };
+        };
+
+        /** Ranks a roster (as a swap from my ESPN roster) against the Head-to-Head baseline, for the
+         *  projection and for every completed week. */
+        const evaluate = (spec: RosterScenario) => {
+            const sc = swapLines(spec);
+            const projection = compareScenario(teamLines, myTeamId, sc.dropLines, sc.addLines, swapLines(baseline));
+
+            const backtest: BacktestWeek[] = [];
+            for (const wk of weeks) {
+                const weekLine = (id: string) => weekLineFromLog(logs.get(id)!, wk.w.start, wk.w.end).line;
+                const swapFor = (raw: RosterScenario) => {
+                    // Past weeks' actual totals only counted my active players, so with IR included my IR
+                    // players are added back (unless the roster drops them); they aren't in `onRoster`
+                    const r = normalize(raw);
+                    const irBack = includeIR ? myIR.filter((p) => !r.dropIds.includes(p.espnId)).map((p) => p.espnId) : [];
+                    const dropIds = includeIR ? r.dropIds.filter((id) => !myIRIds.has(id)) : r.dropIds;
+                    const swap = planWeekSwap(dropIds, [...r.adds.map((a) => a.espnId), ...irBack], wk.onRoster, (id) => logs.has(id));
+                    return {
+                        swap,
+                        lines: { dropLines: swap.droppedIds.map(weekLine), addLines: swap.addedIds.map(weekLine) },
+                    };
+                };
+                const a = swapFor(spec);
+                const base = swapFor(baseline);
+                const swap = { ...a.swap, missingIds: [...new Set([...a.swap.missingIds, ...base.swap.missingIds])] };
+                const comparison = compareScenario(wk.lines, myTeamId, a.lines.dropLines, a.lines.addLines, base.lines);
+                if (comparison) backtest.push({ period: wk.period, label: `Wk ${wk.period}`, comparison, ...swap });
+            }
+            return { projection, backtest };
+        };
+
+        // Both-sides effect of taking a player from another team (for the Player finder's net column)
+        const myLine = (spec: RosterScenario) => {
+            const sc = swapLines(spec);
+            return swapPlayers(teamLines.get(myTeamId)!, sc.dropLines, sc.addLines);
+        };
+        const trade = (before: RosterScenario, after: RosterScenario, c: FinderCandidate, giveId: string | null) =>
+            tradeNet({
+                teamLines,
+                myTeamId,
+                ownerId: c.ownerId,
+                myBefore: myLine(before),
+                myAfter: myLine(after),
+                playerLine: perGame(c.espnId),
+                giveLine: giveId ? perGame(giveId) ?? null : null,
+            });
+
+        return { standings, evaluate, trade };
+    }, [league, myTeamId, myTeam, includeIR, logs, timeWindow, baseline, pastWeeks, actuals, rosterQs.map((q) => q.dataUpdatedAt).join(",")]);
+
+    const result = useMemo(
+        () =>
+            model
+                ? { standings: model.standings, ...model.evaluate(scenario) }
+                : { projection: null, standings: [] as TeamStanding[], backtest: [] as BacktestWeek[] },
+        [model, scenario],
+    );
 
     const firstError = [leagueQ, actualsQ].find((q) => q.error)?.error;
 
@@ -215,6 +278,9 @@ export function useCategoryRanks(
         baseline,
         scenario,
         missingLogIds,
+        includeIR,
+        evaluate: model?.evaluate ?? null,
+        trade: model?.trade ?? null,
         ...result,
     };
 }
