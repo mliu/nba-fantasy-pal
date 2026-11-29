@@ -47,7 +47,7 @@ function Header({ first }: { first: string }) {
 
 // ── Projection ───────────────────────────────────────────────────────────────
 
-export function ProjectionTable({ cmp }: { cmp: ScenarioComparison }) {
+export function ProjectionTable({ cmp, includeIR }: { cmp: ScenarioComparison; includeIR: boolean }) {
     const { current, scenario } = cmp;
     const d = rankDelta(current.ranks, scenario.ranks);
     // Places gained across all 9 categories (negative = places lost)
@@ -56,7 +56,7 @@ export function ProjectionTable({ cmp }: { cmp: ScenarioComparison }) {
     return (
         <Card
             title="Projection"
-            subtitle="Per-game averages: each team's non-IR players' per-game stats summed, ranked against the other 11 teams."
+            subtitle={`Per-game averages: each team's ${includeIR ? "players, IR included," : "non-IR players'"} per-game stats summed, ranked against the other 11 teams.`}
         >
             <Table size="small">
                 <Header first="" />

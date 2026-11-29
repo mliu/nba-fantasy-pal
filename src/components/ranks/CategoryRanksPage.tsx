@@ -5,17 +5,22 @@ import {
     Button,
     Chip,
     FormControl,
+    FormControlLabel,
     InputLabel,
     LinearProgress,
     MenuItem,
     Paper,
     Select,
+    Switch,
     Typography,
 } from "@mui/material";
 import SyncAltIcon from "@mui/icons-material/SyncAlt";
 import { AddPlayerSearch } from "../matchup/AddPlayerSearch";
 import { BacktestTable, ProjectionTable } from "./ComparisonTables";
 import { CategoryStrips } from "./CategoryStrips";
+import { PlayerFinder } from "./PlayerFinder";
+import { withoutPlayer } from "../../utils/finder";
+import type { FinderCandidate } from "../../utils/finder";
 import { useCategoryRanks } from "../../hooks/useCategoryRanks";
 import { StorageService } from "../../storage/StorageService";
 import { TIME_WINDOWS } from "../../types";
@@ -37,7 +42,15 @@ export function CategoryRanksPage() {
         store.setScenario(s);
     };
 
-    const data = useCategoryRanks(creds, timeWindow, edited, headToHead);
+    // Count IR players as part of the base team (everyone's projection, the Head-to-Head baseline and
+    // the editor), instead of being something to activate within a scenario
+    const [includeIR, setIncludeIRState] = useState(() => store.getIncludeIR());
+    const setIncludeIR = (on: boolean) => {
+        setIncludeIRState(on);
+        store.setIncludeIR(on);
+    };
+
+    const data = useCategoryRanks(creds, timeWindow, edited, headToHead, includeIR);
     const scenario = data.scenario;
 
     if (!creds) {
@@ -71,20 +84,32 @@ export function CategoryRanksPage() {
     // Players in the Head-to-Head roster that I've taken out of the editor, so they can be put back
     const rosterOf = (spec: RosterScenario) =>
         new Map<string, string>([
-            ...data.myRoster.filter((p) => !p.isInjuredReserve && !spec.dropIds.includes(p.espnId)).map((p) => [p.espnId, p.name] as const),
+            ...data.myRoster.filter((p) => (includeIR || !p.isInjuredReserve) && !spec.dropIds.includes(p.espnId)).map((p) => [p.espnId, p.name] as const),
             ...spec.adds.map((a) => [a.espnId, a.name] as const),
         ]);
     const inScenario = rosterOf(scenario);
     // IR players moved into the lineup for this scenario are just adds, since only active players count
     const activatedIds = new Set(
-        data.myRoster.filter((p) => p.isInjuredReserve && scenario.adds.some((a) => a.espnId === p.espnId)).map((p) => p.espnId),
+        data.myRoster.filter((p) => !includeIR && p.isInjuredReserve && scenario.adds.some((a) => a.espnId === p.espnId)).map((p) => p.espnId),
     );
     const activateIR = (p: { espnId: string; name: string; teamId: string; teamAbbr: string }) =>
         setScenario({
             ...scenario,
             adds: [...scenario.adds, { espnId: p.espnId, name: p.name, teamId: p.teamId, teamAbbr: p.teamAbbr }],
         });
-    const irCount = data.myRoster.filter((p) => p.isInjuredReserve && !activatedIds.has(p.espnId)).length;
+    // Add a player from another team (optionally giving someone up for him)
+    const acquire = (c: FinderCandidate, giveId: string | null) => {
+        const myIds = new Set(data.myRoster.map((p) => p.espnId));
+        const base = withoutPlayer(scenario, giveId, (id) => myIds.has(id));
+        setScenario({
+            ...base,
+            adds: [...base.adds, { espnId: c.espnId, name: c.name, teamId: c.teamId, teamAbbr: c.teamAbbr }],
+        });
+    };
+    const irCount = includeIR ? 0 : data.myRoster.filter((p) => p.isInjuredReserve && !activatedIds.has(p.espnId)).length;
+    // With IR included, an IR player 'activated' earlier is just part of the base roster now
+    const myIRIds = new Set(data.myRoster.filter((p) => p.isInjuredReserve).map((p) => p.espnId));
+    const shownAdds = scenario.adds.filter((a) => !(includeIR && myIRIds.has(a.espnId)));
     const removed = [...rosterOf(data.baseline)].filter(([id]) => !inScenario.has(id));
     const restore = (id: string) => {
         const base = data.baseline.adds.find((a) => a.espnId === id);
@@ -106,6 +131,10 @@ export function CategoryRanksPage() {
                         ))}
                     </Select>
                 </FormControl>
+                <FormControlLabel
+                    control={<Switch size="small" checked={includeIR} onChange={(_, v) => setIncludeIR(v)} />}
+                    label={<Typography variant="body2">Include IR players</Typography>}
+                />
                 <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.5)" }}>
                     Ranks: 12 = strongest, 1 = weakest. Stats window applies to the projection only; the backtest uses what players actually did.
                 </Typography>
@@ -168,13 +197,13 @@ export function CategoryRanksPage() {
                                 key={p.espnId}
                                 size="small"
                                 label={`${p.name}${p.isInjuredReserve ? " (IR)" : ""}`}
-                                onClick={() => (p.isInjuredReserve ? activateIR(p) : toggleDrop(p.espnId))}
-                                title={p.isInjuredReserve ? "On IR: click to add him to the scenario lineup" : undefined}
+                                onClick={() => (p.isInjuredReserve && !includeIR ? activateIR(p) : toggleDrop(p.espnId))}
+                                title={p.isInjuredReserve && !includeIR ? "On IR: click to add him to the scenario lineup" : undefined}
                                 variant="outlined"
-                                sx={p.isInjuredReserve ? { opacity: 0.65, borderStyle: "dashed" } : undefined}
+                                sx={p.isInjuredReserve && !includeIR ? { opacity: 0.65, borderStyle: "dashed" } : undefined}
                             />
                         ))}
-                    {scenario.adds.map((a) => {
+                    {shownAdds.map((a) => {
                         // Players already on the Head-to-Head roster aren't scenario additions
                         const isNew = !data.baseline.adds.some((b) => b.espnId === a.espnId);
                         return (
@@ -214,7 +243,14 @@ export function CategoryRanksPage() {
                 </Box>
             </Paper>
 
-            {data.projection && <ProjectionTable cmp={data.projection} />}
+            <PlayerFinder
+                data={data}
+                scenario={scenario}
+                lineup={[...inScenario].map(([id, name]) => ({ id, name }))}
+                onAcquire={acquire}
+            />
+
+            {data.projection && <ProjectionTable cmp={data.projection} includeIR={includeIR} />}
             {data.projection && (
                 <CategoryStrips cmp={data.projection} others={data.standings.filter((t) => t.id !== data.myTeamId)} />
             )}

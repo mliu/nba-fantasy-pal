@@ -112,6 +112,14 @@ export class StorageService {
     else this.credentialStorage.remove('rank_scenario');
   }
 
+  getIncludeIR(): boolean {
+    return this.credentialStorage.get<boolean>('rank_include_ir') ?? false;
+  }
+
+  setIncludeIR(on: boolean): void {
+    this.credentialStorage.set('rank_include_ir', on);
+  }
+
   clearEspnCredentials(): void {
     this.credentialStorage.remove('espn_credentials');
   }
