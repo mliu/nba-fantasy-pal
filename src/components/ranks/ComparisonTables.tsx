@@ -56,7 +56,7 @@ export function ProjectionTable({ cmp, includeIR }: { cmp: ScenarioComparison; i
     return (
         <Card
             title="Projection"
-            subtitle={`Per-game averages: each team's ${includeIR ? "players, IR included," : "non-IR players'"} per-game stats summed, ranked against the other 11 teams.`}
+            subtitle={`Per-game averages: ${includeIR ? "your players (IR included) and the other teams' non-IR players'" : "each team's non-IR players'"} per-game stats summed, ranked against the other 11 teams.`}
         >
             <Table size="small">
                 <Header first="" />

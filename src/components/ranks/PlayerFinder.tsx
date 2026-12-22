@@ -64,7 +64,7 @@ export function PlayerFinder({ data, scenario, lineup, onAcquire }: Props) {
             .filter((t) => t.id !== data.myTeamId)
             .flatMap((t) =>
                 t.players
-                    .filter((p) => (data.includeIR || !p.isInjuredReserve) && !addedIds.has(p.espnId) && !noLog.has(p.espnId))
+                    .filter((p) => !p.isInjuredReserve && !addedIds.has(p.espnId) && !noLog.has(p.espnId))
                     .map((p) => ({
                         espnId: p.espnId,
                         name: p.name,
@@ -75,7 +75,7 @@ export function PlayerFinder({ data, scenario, lineup, onAcquire }: Props) {
                     })),
             );
         return rankCandidates(candidates, scenario, giveId || null, (id) => myRosterIds.has(id), data.evaluate, data.trade ?? undefined);
-    }, [open, data.includeIR, data.league, data.evaluate, data.trade, data.myTeamId, data.missingLogIds, scenario, giveId, myRosterIds]);
+    }, [open, data.league, data.evaluate, data.trade, data.myTeamId, data.missingLogIds, scenario, giveId, myRosterIds]);
 
     const eligible = useMemo(() => {
         const q = filter.trim().toLowerCase();
