@@ -133,7 +133,7 @@ export function CategoryRanksPage() {
                 </FormControl>
                 <FormControlLabel
                     control={<Switch size="small" checked={includeIR} onChange={(_, v) => setIncludeIR(v)} />}
-                    label={<Typography variant="body2">Include IR players</Typography>}
+                    label={<Typography variant="body2">Include my IR players</Typography>}
                 />
                 <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.5)" }}>
                     Ranks: 12 = strongest, 1 = weakest. Stats window applies to the projection only; the backtest uses what players actually did.

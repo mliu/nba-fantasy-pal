@@ -125,10 +125,10 @@ export function useCategoryRanks(
     // Every player whose log we need: all active players on all teams, plus anyone added
     const playerIds = useMemo(() => {
         const ids = new Set<string>();
-        for (const t of league?.teams ?? []) for (const p of t.players) if (includeIR || !p.isInjuredReserve) ids.add(p.espnId);
+        for (const t of league?.teams ?? []) for (const p of t.players) if ((includeIR && t.id === myTeamId) || !p.isInjuredReserve) ids.add(p.espnId);
         for (const a of [...scenario.adds, ...baseline.adds]) ids.add(a.espnId);
         return [...ids];
-    }, [league, scenario.adds, baseline.adds, includeIR]);
+    }, [league, myTeamId, scenario.adds, baseline.adds, includeIR]);
 
     const logQs = useQueries({
         queries: playerIds.map((id) => ({
@@ -166,7 +166,7 @@ export function useCategoryRanks(
         // ── Projection: per-game averages, summed over each team's active players
         const teamLines = new Map<number, StatLine>();
         for (const t of league.teams) {
-            const ls = t.players.filter((p) => includeIR || !p.isInjuredReserve).flatMap((p) => perGame(p.espnId) ?? []);
+            const ls = t.players.filter((p) => (includeIR && t.id === myTeamId) || !p.isInjuredReserve).flatMap((p) => perGame(p.espnId) ?? []);
             teamLines.set(t.id, sumLines(ls));
         }
         const ids = league.teams.map((t) => t.id);
